@@ -1,4 +1,4 @@
-# Mac Chat Companion (prototype 0.2)
+# Mac Chat Companion (prototype 0.✅)
 Un client macOS indépendant et non officiel : le vrai site https://chatgpt.com dans une fenêtre WebKit, et une console native à côté.
 
 ## Installation avec Xcode (recommandé)
