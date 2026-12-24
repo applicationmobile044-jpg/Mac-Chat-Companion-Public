@@ -1,0 +1,274 @@
+import AppKit
+import WebKit
+
+// The remote web page has no script-message handler and no access to the runner.
+// The only path to Process is the native run button and explicit native approval.
+final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
+    let chatURL = URL(string: "https://chatgpt.com/")!
+    var window: NSWindow!
+    var web: WKWebView!
+    let command = NSTextView()
+    let output = NSTextView()
+    let status = NSTextField(labelWithString: "Prêt")
+    let folderStatus = NSTextField(labelWithString: "Dossier personnel")
+    let runButton = NSButton(title: "Vérifier et exécuter…", target: nil, action: nil)
+    let stopButton = NSButton(title: "Arrêter", target: nil, action: nil)
+    var folder = FileManager.default.homeDirectoryForCurrentUser
+    var child: Process?
+    var pipe: Pipe?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 740),
+                          styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                          backing: .buffered, defer: false)
+        window.title = "Mac Chat Companion — client non officiel"
+        window.minSize = NSSize(width: 720, height: 460)
+        window.center()
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        // No JavaScript bridge, no localhost HTTP server, no credential interception.
+        web = WKWebView(frame: .zero, configuration: config)
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        let browserButtons = NSStackView(views: [
+            button("ChatGPT", #selector(home)), button("←", #selector(back)),
+            button("Actualiser", #selector(reloadPage)), button("Ouvrir dans le navigateur", #selector(openBrowser))
+        ])
+        browserButtons.orientation = .horizontal
+        browserButtons.spacing = 6
+        let left = NSStackView(views: [browserButtons, web])
+        left.orientation = .vertical
+        left.alignment = .leading
+        left.spacing = 8
+        web.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
+        web.setContentHuggingPriority(.defaultLow, for: .vertical)
+        let headline = NSTextField(labelWithString: "Console locale")
+        headline.font = .boldSystemFont(ofSize: 20)
+        let explanation = NSTextField(wrappingLabelWithString: "Demande à ChatGPT de proposer une commande. Copie-la ici, vérifie-la puis autorise son exécution. Le site ne peut rien lancer directement.")
+        explanation.textColor = .secondaryLabelColor
+        let editor = scroll(command, editable: true)
+        editor.heightAnchor.constraint(greaterThanOrEqualToConstant: 92).isActive = true
+        let logs = scroll(output, editable: false)
+        logs.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
+        output.string = "Aucun résultat pour le moment."
+        runButton.target = self
+        runButton.action = #selector(confirmRun)
+        stopButton.target = self
+        stopButton.action = #selector(stop)
+        stopButton.isEnabled = false
+        let controls = NSStackView(views: [runButton, stopButton])
+        controls.orientation = .horizontal
+        let diagnostics = NSStackView(views: [
+            button("Infos Mac", #selector(diagnostic)), button("Dossier…", #selector(chooseFolder))
+        ])
+        diagnostics.orientation = .horizontal
+        let right = NSStackView(views: [headline, explanation, diagnostics, folderStatus,
+                                        editor, controls, status, logs, button("Copier le résultat", #selector(copyLogs))])
+        right.orientation = .vertical
+        right.alignment = .leading
+        right.spacing = 10
+        for v in [explanation, editor, logs] {
+            v.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
+        }
+        right.widthAnchor.constraint(greaterThanOrEqualToConstant: 300).isActive = true
+        let split = NSSplitView()
+        split.isVertical = true
+        split.dividerStyle = .thin
+        split.addArrangedSubview(padded(left))
+        split.addArrangedSubview(padded(right))
+        window.contentView = split
+        split.setPosition(690, ofDividerAt: 0)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        home()
+    }
+
+    private func padded(_ content: NSView) -> NSView {
+        let v = NSView()
+        content.translatesAutoresizingMaskIntoConstraints = false
+        v.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -12),
+            content.topAnchor.constraint(equalTo: v.topAnchor, constant: 12),
+            content.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -12)
+        ])
+        return v
+    }
+
+    private func button(_ title: String, _ action: Selector) -> NSButton {
+        return NSButton(title: title, target: self, action: action)
+    }
+
+    private func scroll(_ view: NSTextView, editable: Bool) -> NSScrollView {
+        let scroller = NSScrollView()
+        scroller.borderType = .bezelBorder
+        scroller.hasVerticalScroller = true
+        view.isEditable = editable
+        view.isRichText = false
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        view.isVerticallyResizable = true
+        view.autoresizingMask = [.width]
+        view.textContainer?.widthTracksTextView = true
+        scroller.documentView = view
+        return scroller
+    }
+
+    @objc func home() { web.load(URLRequest(url: chatURL)) }
+    @objc func back() { web.goBack() }
+    @objc func reloadPage() { web.reload() }
+    @objc func openBrowser() { NSWorkspace.shared.open(chatURL) }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        // Only normal HTTPS browsing; never open a file or custom URL scheme from the page.
+        guard navigationAction.request.url?.scheme == "https" else {
+            decisionHandler(.cancel); return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url, url.scheme == "https" {
+            webView.load(navigationAction.request)
+        }
+        return nil
+    }
+
+    @objc func diagnostic() {
+        command.string = "sw_vers\nuname -m\ndf -h ."
+    }
+
+    @objc func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = folder
+        if panel.runModal() == .OK, let url = panel.url {
+            folder = url
+            folderStatus.stringValue = url.path
+            folderStatus.toolTip = url.path
+        }
+    }
+
+    @objc func confirmRun() {
+        guard child == nil else { return }
+        let text = command.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.utf8.count <= 4096 else {
+            status.stringValue = "Commande vide ou trop longue (4 Ko max)."; return
+        }
+        let approvedFolder = folder
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Autoriser cette commande sur ton Mac ?"
+        alert.informativeText = "Elle s’exécutera avec tes droits dans :\n" + approvedFolder.path +
+            "\n\nUne commande peut modifier ou effacer tes fichiers. Vérifie tout le texte. Aucun accès administrateur n’est demandé par cette application."
+        let details = NSTextView()
+        let scrolling = scroll(details, editable: false)
+        scrolling.frame = NSRect(x: 0, y: 0, width: 460, height: 140)
+        details.string = text
+        alert.accessoryView = scrolling
+        alert.addButton(withTitle: "Annuler")
+        alert.addButton(withTitle: "Exécuter")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        execute(text, directory: approvedFolder)
+    }
+
+    private func execute(_ text: String, directory: URL) {
+        let p = Process()
+        let out = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = ["-c", text]
+        p.currentDirectoryURL = directory
+        // Do not inherit unrelated application credentials or environment variables.
+        p.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin",
+                         "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
+                         "LANG": "en_US.UTF-8"]
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = out
+        p.standardError = out
+        output.string = ""
+        child = p
+        pipe = out
+        runButton.isEnabled = false
+        stopButton.isEnabled = true
+        status.stringValue = "Exécution…"
+        do {
+            try p.run()
+            out.fileHandleForWriting.closeFile()
+        } catch {
+            out.fileHandleForWriting.closeFile()
+            child = nil
+            pipe = nil
+            status.stringValue = "Erreur : " + error.localizedDescription
+            runButton.isEnabled = true
+            stopButton.isEnabled = false
+            return
+        }
+        // Read to EOF on a background queue rather than buffering unbounded stdout.
+        let reader = out.fileHandleForReading
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var buffer = Data()
+            var dropped = false
+            while true {
+                let chunk = reader.availableData
+                if chunk.isEmpty { break }
+                let room = max(0, 256_000 - buffer.count)
+                buffer.append(chunk.prefix(room))
+                if chunk.count > room { dropped = true }
+            }
+            p.waitUntilExit()
+            let result = String(decoding: buffer, as: UTF8.self)
+                + (dropped ? "\n[Sortie tronquée à 256 Ko]" : "")
+            DispatchQueue.main.async {
+                guard let self = self, self.child === p else { return }
+                self.output.string = result.isEmpty ? "(aucune sortie)" : result
+                self.status.stringValue = "Terminé — code " + String(p.terminationStatus)
+                self.child = nil
+                self.pipe = nil
+                self.runButton.isEnabled = true
+                self.stopButton.isEnabled = false
+            }
+        }
+
+    }
+
+    @objc func stop() {
+        if let process = child, process.isRunning {
+            process.terminate()
+            status.stringValue = "Arrêt demandé. Des sous-processus peuvent encore être actifs."
+        }
+    }
+
+    @objc func copyLogs() {
+        let alert = NSAlert()
+        alert.messageText = "Copier le résultat ?"
+        alert.informativeText = "Vérifie qu'il ne contient pas de donnée privée avant de le coller dans le chat."
+        alert.addButton(withTitle: "Copier")
+        alert.addButton(withTitle: "Annuler")
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(output.string, forType: .string)
+        }
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { return true }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if child?.isRunning == true {
+            let alert = NSAlert()
+            alert.messageText = "Une commande tourne encore"
+            alert.informativeText = "Arrête-la et attends la fin avant de fermer."
+            alert.runModal()
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+}
+let app = NSApplication.shared
+let delegate = Companion()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.run()
