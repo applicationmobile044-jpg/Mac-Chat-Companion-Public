@@ -1,5 +1,6 @@
 import AppKit
 import WebKit
+import Vision
 
 // The remote web page has no script-message handler and no access to the runner.
 // The only path to Process is the native run button and explicit native approval.
@@ -16,6 +17,7 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
     var folder = FileManager.default.homeDirectoryForCurrentUser
     var child: Process?
     var pipe: Pipe?
+    var ocrBusy = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 740),
@@ -62,7 +64,9 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
             button("Infos Mac", #selector(diagnostic)), button("Dossier…", #selector(chooseFolder))
         ])
         diagnostics.orientation = .horizontal
-        let right = NSStackView(views: [headline, explanation, diagnostics, folderStatus,
+        let ocrControls = NSStackView(views: [button("OCR image…", #selector(chooseImage)), button("Capturer une zone…", #selector(captureZone))])
+        ocrControls.orientation = .horizontal
+        let right = NSStackView(views: [headline, explanation, diagnostics, ocrControls, folderStatus,
                                         editor, controls, status, logs, button("Copier le résultat", #selector(copyLogs))])
         right.orientation = .vertical
         right.alignment = .leading
@@ -155,8 +159,91 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         }
     }
 
+    @objc func chooseImage() {
+        guard child == nil, !ocrBusy else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedFileTypes = ["png", "jpg", "jpeg", "tiff", "heic", "bmp"]
+        if panel.runModal() == .OK, let url = panel.url {
+            recognizeImage(url, removeAfter: false)
+        }
+    }
+
+    @objc func captureZone() {
+        guard child == nil, !ocrBusy else { return }
+        let alert = NSAlert()
+        alert.messageText = "Capturer une zone pour en lire le texte ?"
+        alert.informativeText = "Le Mac te demandera de sélectionner une zone. L’image et son texte restent locaux. Tu peux ensuite relire et copier le texte."
+        alert.addButton(withTitle: "Annuler")
+        alert.addButton(withTitle: "Sélectionner")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macchat-ocr-" + UUID().uuidString + ".png")
+        ocrBusy = true
+        runButton.isEnabled = false
+        status.stringValue = "Sélection d’une zone…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let capture = Process()
+            capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            capture.arguments = ["-i", "-x", tmp.path]
+            do {
+                try capture.run()
+                capture.waitUntilExit()
+                let success = capture.terminationStatus == 0 && FileManager.default.fileExists(atPath: tmp.path)
+                DispatchQueue.main.async {
+                    if success {
+                        self.recognizeImage(tmp, removeAfter: true)
+                    } else {
+                        try? FileManager.default.removeItem(at: tmp)
+                        self.ocrBusy = false
+                        self.runButton.isEnabled = true
+                        self.status.stringValue = "Capture annulée ou indisponible."
+                    }
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: tmp)
+                DispatchQueue.main.async {
+                    self.ocrBusy = false
+                    self.runButton.isEnabled = true
+                    self.status.stringValue = "Capture impossible : " + error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func recognizeImage(_ url: URL, removeAfter: Bool) {
+        ocrBusy = true
+        runButton.isEnabled = false
+        status.stringValue = "Lecture de l’image sur ce Mac…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { if removeAfter { try? FileManager.default.removeItem(at: url) } }
+            var recognized = ""
+            var errorText: String?
+            do {
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = true
+                try VNImageRequestHandler(url: url, options: [:]).perform([request])
+                let observations = request.results as? [VNRecognizedTextObservation] ?? []
+                recognized = observations.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+            } catch {
+                errorText = error.localizedDescription
+            }
+            let result = recognized
+            let failure = errorText
+            DispatchQueue.main.async {
+                self.output.string = failure == nil ? (result.isEmpty ? "(aucun texte reconnu)" : result) : "(aucun résultat)"
+                self.status.stringValue = failure.map { "OCR : " + $0 } ?? "OCR terminé — relis le texte avant de le copier."
+                self.ocrBusy = false
+                self.runButton.isEnabled = true
+            }
+        }
+    }
+
     @objc func confirmRun() {
-        guard child == nil else { return }
+        guard child == nil, !ocrBusy else { return }
         let text = command.string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.utf8.count <= 4096 else {
             status.stringValue = "Commande vide ou trop longue (4 Ko max)."; return
@@ -267,8 +354,3 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         return .terminateNow
     }
 }
-let app = NSApplication.shared
-let delegate = Companion()
-app.delegate = delegate
-app.setActivationPolicy(.regular)
-app.run()

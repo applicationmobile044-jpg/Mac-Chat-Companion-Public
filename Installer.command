@@ -13,7 +13,7 @@ if ! xcode-select -p >/dev/null 2>&1; then
 fi
 APP="$PWD/Mac Chat Companion.app"
 mkdir -p "$APP/Contents/MacOS"
-xcrun swiftc -O -framework AppKit -framework WebKit Companion.swift -o "$APP/Contents/MacOS/Companion"
+xcrun swiftc -O -framework AppKit -framework WebKit -framework Vision Companion.swift main.swift -o "$APP/Contents/MacOS/Companion"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
