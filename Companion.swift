@@ -34,9 +34,10 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         // No JavaScript bridge, no localhost HTTP server, no credential interception.
-        web = WKWebView(frame: .zero, configuration: config)
-        web.navigationDelegate = self
-        web.uiDelegate = self
+        let embeddedWebView = WKWebView(frame: .zero, configuration: config)
+        web = embeddedWebView
+        embeddedWebView.navigationDelegate = self
+        embeddedWebView.uiDelegate = self
         let browserButtons = NSStackView(views: [
             button("Ouvrir ChatGPT", #selector(openBrowser)),
             button("Améliorer avec Codex", #selector(openCodex))
@@ -54,15 +55,16 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         let browserGuide = NSTextField(wrappingLabelWithString:
             "Sur Catalina, l’ancien moteur WebKit peut rester blanc. Ouvre ChatGPT dans ton navigateur habituel (Firefox, si disponible). Pour modifier les sources, ouvre Codex et connecte uniquement Mac-Chat-Companion-Public. Relis les changements avant de les accepter.")
         browserGuide.textColor = .secondaryLabelColor
-        let left = NSStackView(views: [browserButtons, browserState, browserGuide, webControls, web])
+        let left = NSStackView(views: [browserButtons, browserState, browserGuide, webControls, embeddedWebView])
         left.orientation = .vertical
         left.alignment = .leading
         left.spacing = 8
-        for v in [browserState, browserGuide, web] {
+        let browserViews: [NSView] = [browserState, browserGuide, embeddedWebView]
+        for v in browserViews {
             v.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
         }
-        web.isHidden = true
-        web.setContentHuggingPriority(.defaultLow, for: .vertical)
+        embeddedWebView.isHidden = true
+        embeddedWebView.setContentHuggingPriority(.defaultLow, for: .vertical)
         let headline = NSTextField(labelWithString: "Console locale")
         headline.font = .boldSystemFont(ofSize: 20)
         let explanation = NSTextField(wrappingLabelWithString: "Demande à ChatGPT de proposer une commande. Copie-la ici, vérifie-la puis autorise son exécution. Le site ne peut rien lancer directement.")
