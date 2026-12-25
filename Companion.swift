@@ -6,6 +6,11 @@ import Vision
 // The only path to Process is the native run button and explicit native approval.
 final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
     let chatURL = URL(string: "https://chatgpt.com/")!
+    let codexURL = URL(string: "https://chatgpt.com/codex")!
+    let browserState = NSTextField(wrappingLabelWithString: "ChatGPT : utilise ton navigateur habituel pour une connexion fiable.")
+    var browserTimeout: Timer?
+    var browserAttempt = 0
+    var embeddedActive = false
     var window: NSWindow!
     var web: WKWebView!
     let command = NSTextView()
@@ -33,16 +38,30 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         web.navigationDelegate = self
         web.uiDelegate = self
         let browserButtons = NSStackView(views: [
-            button("ChatGPT", #selector(home)), button("←", #selector(back)),
-            button("Actualiser", #selector(reloadPage)), button("Ouvrir dans le navigateur", #selector(openBrowser))
+            button("Ouvrir ChatGPT", #selector(openBrowser)),
+            button("Améliorer avec Codex", #selector(openCodex))
         ])
         browserButtons.orientation = .horizontal
         browserButtons.spacing = 6
-        let left = NSStackView(views: [browserButtons, web])
+        let webControls = NSStackView(views: [
+            button("Essayer intégré", #selector(home)),
+            button("←", #selector(back)),
+            button("Actualiser", #selector(reloadPage)),
+            button("Diagnostic", #selector(copyBrowserDiagnostic))
+        ])
+        webControls.orientation = .horizontal
+        webControls.spacing = 6
+        let browserGuide = NSTextField(wrappingLabelWithString:
+            "Sur Catalina, l’ancien moteur WebKit peut rester blanc. Ouvre ChatGPT dans ton navigateur habituel (Firefox, si disponible). Pour modifier les sources, ouvre Codex et connecte uniquement Mac-Chat-Companion-Public. Relis les changements avant de les accepter.")
+        browserGuide.textColor = .secondaryLabelColor
+        let left = NSStackView(views: [browserButtons, browserState, browserGuide, webControls, web])
         left.orientation = .vertical
         left.alignment = .leading
         left.spacing = 8
-        web.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
+        for v in [browserState, browserGuide, web] {
+            v.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
+        }
+        web.isHidden = true
         web.setContentHuggingPriority(.defaultLow, for: .vertical)
         let headline = NSTextField(labelWithString: "Console locale")
         headline.font = .boldSystemFont(ofSize: 20)
@@ -84,7 +103,7 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         split.setPosition(690, ofDividerAt: 0)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        home()
+        // Ne pas démarrer WebKit automatiquement sur Catalina.
     }
 
     private func padded(_ content: NSView) -> NSView {
@@ -120,10 +139,99 @@ final class Companion: NSObject, NSApplicationDelegate, WKNavigationDelegate, WK
         return scroller
     }
 
-    @objc func home() { web.load(URLRequest(url: chatURL)) }
-    @objc func back() { web.goBack() }
-    @objc func reloadPage() { web.reload() }
-    @objc func openBrowser() { NSWorkspace.shared.open(chatURL) }
+    @objc func home() {
+        embeddedActive = true
+        web.isHidden = false
+        browserState.stringValue = "Connexion intégrée en cours…"
+        armBrowserTimeout()
+        web.load(URLRequest(url: chatURL, timeoutInterval: 25))
+    }
+
+    @objc func back() {
+        guard embeddedActive, web.canGoBack else { return }
+        web.goBack()
+    }
+
+    @objc func reloadPage() {
+        guard embeddedActive else { home(); return }
+        armBrowserTimeout()
+        web.reload()
+    }
+
+    @objc func openBrowser() {
+        let opened = NSWorkspace.shared.open(chatURL)
+        browserState.stringValue = opened
+            ? "ChatGPT ouvert dans ton navigateur. La console reste disponible ici."
+            : "Impossible d’ouvrir le navigateur. Ouvre https://chatgpt.com dans Firefox."
+    }
+
+    @objc func openCodex() {
+        let opened = NSWorkspace.shared.open(codexURL)
+        browserState.stringValue = opened
+            ? "Codex ouvert : connecte le dépôt Mac-Chat-Companion-Public et demande un correctif."
+            : "Ouvre https://chatgpt.com/codex dans ton navigateur."
+    }
+
+    @objc func copyBrowserDiagnostic() {
+        let report = "Mac Chat Companion\nmacOS " + ProcessInfo.processInfo.operatingSystemVersionString
+            + "\nÉtat : " + browserState.stringValue
+            + "\nDépôt public : applicationmobile044-jpg/Mac-Chat-Companion-Public"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(report, forType: .string)
+        browserState.stringValue = "Diagnostic copié (sans compte ni contenu du chat)."
+    }
+
+    private func armBrowserTimeout() {
+        browserTimeout?.invalidate()
+        browserAttempt += 1
+        let attempt = browserAttempt
+        browserTimeout = Timer.scheduledTimer(withTimeInterval: 25, repeats: false) { [weak self] _ in
+            guard let self = self, self.embeddedActive, self.browserAttempt == attempt else { return }
+            self.showBrowserFailure("Chargement intégré trop long (25 s).")
+        }
+    }
+
+    private func showBrowserFailure(_ reason: String) {
+        browserTimeout?.invalidate()
+        browserTimeout = nil
+        embeddedActive = false
+        web.stopLoading()
+        web.isHidden = true
+        browserState.stringValue = reason + " Utilise Ouvrir ChatGPT pour continuer."
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard embeddedActive else { return }
+        browserState.stringValue = "Chargement intégré…"
+        armBrowserTimeout()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard embeddedActive else { return }
+        browserTimeout?.invalidate()
+        browserTimeout = nil
+        browserState.stringValue = "Navigation terminée. Si la page reste blanche, ouvre ChatGPT dans ton navigateur."
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        reportBrowserError(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        reportBrowserError(error)
+    }
+
+    private func reportBrowserError(_ error: Error) {
+        guard embeddedActive else { return }
+        let e = error as NSError
+        if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
+        showBrowserFailure("Erreur WebKit : " + e.domain + " (" + String(e.code) + ").")
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard embeddedActive else { return }
+        showBrowserFailure("Le processus WebKit s’est arrêté.")
+    }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
