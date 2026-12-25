@@ -1,4 +1,4 @@
-# Mac Chat Companion (prototype 0.2 — navigateur de secours)
+# Mac Chat Companion (prototype 0.😅 — navigateur de secours)
 Un compagnon macOS indépendant et non officiel : accès au vrai site https://chatgpt.com dans le navigateur habituel, console native, et WebKit intégré facultatif.
 
 ## Installation avec Xcode (recommandé)
